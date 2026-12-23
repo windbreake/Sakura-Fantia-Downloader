@@ -205,6 +205,17 @@ input[type="checkbox"]:focus-visible { outline: none; box-shadow: var(--ring); }
 .page-heading h1 { margin: 0; font-size: 27px; letter-spacing: -.025em; line-height: 1.22; }
 .page-heading p { margin: 7px 0 0; color: var(--ink-soft); font-size: 13px; }
 
+.topbar-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+.github-button {
+  width: 46px; height: 46px; border-radius: 50%; flex: none;
+  display: grid; place-items: center;
+  border: 1px solid var(--line); background: rgba(255, 253, 254, .95);
+  color: var(--ink-soft); box-shadow: var(--shadow-sm);
+  transition: border-color .16s ease, color .16s ease, background-color .16s ease, transform .14s cubic-bezier(.22, 1, .36, 1);
+}
+.github-button svg { width: 21px; height: 21px; fill: currentColor; stroke: none; }
+.github-button:hover { border-color: #e9a9c4; color: var(--pink-deep); background: #fff; transform: translateY(-1px); }
+.github-button:active { transform: translateY(0) scale(.97); }
 .account-button {
   display: flex; align-items: center; gap: 10px;
   height: 46px; padding: 5px 14px 5px 5px; border-radius: 999px;
@@ -878,7 +889,8 @@ code { padding: 2px 5px; border-radius: 5px; background: var(--pink-soft); color
   .sync-button { width: auto; padding: 0 14px; height: 38px; }
   .main { margin-left: 0; padding: 20px 16px 200px; }
   .topbar { flex-direction: column; gap: 14px; }
-  .account-button { align-self: flex-start; }
+  .topbar-actions { align-self: flex-start; }
+  .account-button { align-self: auto; }
   .toolbar { border-radius: 20px; }
   .search-box { flex-basis: 100%; }
   .custom-select { flex: 1 1 145px; }

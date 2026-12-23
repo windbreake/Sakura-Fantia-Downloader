@@ -30,6 +30,7 @@
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3"/><path d="M20 20v-4h-4"/></symbol>
   <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
   <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.67.8.55A11.5 11.5 0 0 0 12 .5Z"/></symbol>
 </svg>
 
 <div class="app-shell">
@@ -75,11 +76,16 @@
         <h1 id="pageTitle">全部订阅</h1>
         <p id="pageSub">选择左侧创作者分类，筛选并勾选资源后开始下载。</p>
       </div>
-      <button class="account-button" id="loginBtn" type="button">
-        <span class="avatar" id="accountAvatar"><svg class="icon"><use href="#i-user"></use></svg></span>
-        <span class="account-text" id="accountLabel">绑定 Fantia 账户</span>
-        <svg class="icon icon-sm"><use href="#i-chevron"></use></svg>
-      </button>
+      <div class="topbar-actions">
+        <a class="github-button" href="https://github.com/windbreake/Sakura-Fantia-Downloader" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看 Sakura Fantia Downloader" aria-label="在 GitHub 上查看 Sakura Fantia Downloader">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-github"></use></svg>
+        </a>
+        <button class="account-button" id="loginBtn" type="button">
+          <span class="avatar" id="accountAvatar"><svg class="icon"><use href="#i-user"></use></svg></span>
+          <span class="account-text" id="accountLabel">绑定 Fantia 账户</span>
+          <svg class="icon icon-sm"><use href="#i-chevron"></use></svg>
+        </button>
+      </div>
     </header>
 
     <section class="toolbar" aria-label="筛选资源">
