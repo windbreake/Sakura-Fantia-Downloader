@@ -1,0 +1,14 @@
+.git
+.env
+state/
+data/
+output/
+downloads/
+logs/
+__pycache__/
+*.pyc
+tests/
+ui-shell/
+browser/
+docker/
+*.md

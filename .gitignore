@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime data / secrets / downloads
+.env
+data/
+state/
+output/
+downloads/
+logs/
+*.part
+
+# Legacy / local-only files
+browser/
+docker/
+skills/
+ui-shell/
+fantia_tool.py
+judge_package.py
+watch_login.py
+deploy.sh
+run-downloader.sh
+
+# OS
+.DS_Store
+Thumbs.db

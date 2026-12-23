@@ -1,0 +1,31 @@
+services:
+  sakura-fantia-downloader:
+    build: .
+    image: sakura-fantia-downloader:local
+    container_name: sakura-fantia-downloader
+    restart: unless-stopped
+    ports:
+      - "${FANTIA_PORT:-8787}:8787"
+    environment:
+      FANTIA_DATA_DIR: /data
+      FANTIA_DOWNLOAD_ROOT: /downloads
+      FANTIA_HOST: 0.0.0.0
+      FANTIA_PORT: 8787
+      FANTIA_PROXY: ${FANTIA_PROXY:-}
+      FANTIA_API_INTERVAL: ${FANTIA_API_INTERVAL:-0.9}
+      FANTIA_DOWNLOAD_INTERVAL: ${FANTIA_DOWNLOAD_INTERVAL:-0.25}
+      FANTIA_SYNC_INTERVAL_MINUTES: ${FANTIA_SYNC_INTERVAL_MINUTES:-30}
+      FANTIA_CACHE_TTL_HOURS: ${FANTIA_CACHE_TTL_HOURS:-24}
+      FANTIA_SCAN_UNJOINED_PLANS: ${FANTIA_SCAN_UNJOINED_PLANS:-0}
+      FANTIA_AUTO_SYNC_ON_START: ${FANTIA_AUTO_SYNC_ON_START:-1}
+      FANTIA_FORCE_SCAN_ON_START: ${FANTIA_FORCE_SCAN_ON_START:-0}
+      # Chrome DevTools endpoint reachable from inside the container.
+      # On Linux, launch the browser with --remote-debugging-address=0.0.0.0 only
+      # if you understand the security implications, or bind via Cookie paste.
+      FANTIA_CDP_URL: ${FANTIA_CDP_URL:-http://host.docker.internal:9222}
+      FANTIA_ALLOW_ABSOLUTE_PATHS: ${FANTIA_ALLOW_ABSOLUTE_PATHS:-0}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/data
+      - ./downloads:/downloads
