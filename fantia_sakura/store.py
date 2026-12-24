@@ -503,14 +503,30 @@ class Store:
         if artist:
             items = [x for x in items if str(x.get("fanclub_id")) == str(artist)]
         plans_map: dict[tuple[int, int], dict[str, Any]] = {}
+        # Tier visibility must not depend on whether its contents were scanned.
+        # Read saved metadata only; unjoined tiers never trigger extra requests.
+        with self.connect() as con:
+            saved_plans = con.execute(
+                "SELECT fanclub_id,plan_id,price,name,is_joined FROM plans"
+                + (" WHERE fanclub_id=?" if artist else ""),
+                (artist,) if artist else (),
+            ).fetchall()
+        for plan in saved_plans:
+            key = (int(plan["fanclub_id"]), int(plan["plan_id"]))
+            plans_map[key] = {
+                "fanclub_id": key[0], "plan_id": key[1],
+                "price": plan["price"], "name": plan["name"] or "未命名档次",
+                "is_joined": bool(plan["is_joined"]), "count": 0,
+            }
         kinds: dict[str, int] = {}
         months: dict[str, int] = {}
         tags: dict[str, int] = {}
         for r in items:
-            key = (int(r.get("plan_id") or 0), int(r.get("plan_price") or 0))
+            key = (int(r.get("fanclub_id") or 0), int(r.get("plan_id") or 0))
             p = plans_map.setdefault(
                 key,
-                {"plan_id": key[0], "price": key[1], "name": r.get("plan_name") or "未命名档次", "count": 0},
+                {"fanclub_id": key[0], "plan_id": key[1], "price": int(r.get("plan_price") or 0),
+                 "name": r.get("plan_name") or "未命名档次", "is_joined": None, "count": 0},
             )
             p["count"] += 1
             kinds[r.get("kind") or "other"] = kinds.get(r.get("kind") or "other", 0) + 1

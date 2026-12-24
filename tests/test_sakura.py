@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 import zipfile
@@ -22,7 +23,7 @@ from fantia_sakura import fsutil
 from fantia_sakura.logbus import LogBus
 from fantia_sakura.server import ThumbnailService, decorate_job, sniff_image_type
 from fantia_sakura.store import Store, classify_kind
-from fantia_sakura.sync import _resource_row, _rows_from_page, parse_available_months, run_sync
+from fantia_sakura.sync import _plans_to_scan, _resource_row, _rows_from_page, _timeline_months, parse_available_months, run_sync
 
 
 def make_config(tmp: Path) -> Config:
@@ -101,6 +102,17 @@ class FakeSyncClient:
         raise AssertionError(f"unexpected api_get {path}")
 
     def html_get(self, path):
+        timeline = re.fullmatch(r"/fanclubs/(\d+)/posts\?q%5Bs%5D=newer&page=(\d+)", path)
+        if timeline:
+            fc_id, page = map(int, timeline.groups())
+            if fc_id == 100 and page == 1:
+                return SimpleNamespace(text=(
+                    '<form id="post_search"></form>'
+                    '<div class="module post"><div class="post-meta"><span class="post-date">'
+                    '<span>2026-11-02 10:00</span><span>更新</span></span></div>'
+                    '<a class="link-block" href="/posts/9001"></a></div>'
+                ))
+            return SimpleNamespace(text='<form id="post_search"></form>')
         if path == "/fanclubs/100/backnumbers?plan=1":
             return SimpleNamespace(
                 text='<meta name="csrf-token" content="tok100">'
@@ -121,6 +133,10 @@ class FakeSyncClient:
 
     def api_get_csrf(self, path, fanclub_id=None, **kw):
         self.calls.append((path, fanclub_id))
+        if path == "/api/v1/posts/9001":
+            return {"post": self.posts["9001"]}
+        if "/plan/1/month/202611" in path:
+            return {"backnumber": None}
         if "/plan/2/month/202611" in path:
             return {
                 "backnumber": {
@@ -265,6 +281,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.query_resources()["total"], 0)
         self.assertEqual(self.store.list_artists(), [])
 
+    def test_meta_includes_zero_resource_and_unjoined_plans(self) -> None:
+        self.store.upsert_artist(
+            {"fanclub_id": 100, "name": "社团 A"},
+            [{"id": 1, "price": 0, "name": "免费"},
+             {"id": 2, "price": 500, "name": "已加入", "is_joined": True},
+             {"id": 3, "price": 1000, "name": "未加入", "is_joined": False}],
+        )
+        self.store.upsert_artist(
+            {"fanclub_id": 200, "name": "社团 B"},
+            [{"id": 4, "price": 2000, "name": "其他社团"}],
+        )
+        self.store.upsert_resources([{
+            "content_id": "tier-resource", "fanclub_id": 100, "post_id": "p1",
+            "plan_id": 2, "plan_price": 100, "plan_name": "旧名称",
+            "kind": "image", "month": "202605",
+        }])
+        meta = self.store.meta(artist="100")
+        self.assertEqual([p["plan_id"] for p in meta["plans"]], [1, 2, 3])
+        self.assertEqual([p["count"] for p in meta["plans"]], [0, 1, 0])
+        self.assertEqual([p["is_joined"] for p in meta["plans"]], [True, True, False])
+        self.assertEqual(meta["plans"][1]["name"], "已加入")
+        self.assertEqual(meta["plans"][1]["price"], 500)
+        self.assertEqual(meta["total"], 1)
+        self.assertEqual(len(self.store.meta()["plans"]), 4)
+        self.assertEqual(self.store.query_resources(artist="100", plan="3")["total"], 0)
+        self.assertEqual(self.store.query_resource_ids(artist="100", plan="3"), [])
+        self.assertEqual(self.store.meta(artist="999")["plans"], [])
+        self.assertEqual(self.store.meta(artist="200")["plans"][0]["count"], 0)
+
     def test_pagination_ordering_and_ids(self) -> None:
         self.store.upsert_artist({"fanclub_id": 100, "name": "社团", "creator_name": "画师"}, [])
         rows = [
@@ -401,6 +446,63 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(parse_available_months(html, 2), {"202611": 3, "202610": 1})
         self.assertEqual(parse_available_months(html, 3), {"202611": 9})
 
+    def test_higher_subscription_keeps_visible_lower_tier_contents(self) -> None:
+        plans = [{"id": 1, "price": 0}, {"id": 2, "price": 300, "is_joined": False},
+                 {"id": 3, "price": 700, "is_joined": True}]
+        self.assertEqual([p["id"] for p in _plans_to_scan(plans)], [1, 2, 3])
+        visible = _rows_from_page(100, {"backnumber": {
+            "id": "99", "title": "Post", "posted_at": "2027-01-03",
+            "backnumber_contents": [
+                {"id": 101, "post_id": 99, "plan": plans[1], "visible_status": "visible"},
+                {"id": 102, "post_id": 99, "plan": plans[1], "visible_status": "uncatchable"},
+                {"id": 103, "post_id": 99, "plan": plans[1], "visible_status": "visible", "join_status": "need_purchase"},
+            ]}}, "202701")
+        self.assertEqual([r["content_id"] for r in visible], ["101"])
+        self.assertTrue(all(r["month"] == "202701" for r in visible))
+        self.assertEqual([p["id"] for p in _plans_to_scan(plans, scan_unjoined=True)], [1, 2, 3])
+        self.assertEqual(_plans_to_scan([{"id": 8, "price": 100, "is_joined": False}]), [])
+
+    def test_timeline_months_use_newest_sort_and_actual_card_dates(self) -> None:
+        class TimelineClient:
+            def __init__(self):
+                self.paths = []
+
+            def html_get(self, path):
+                self.paths.append(path)
+                if path.endswith("page=1"):
+                    return SimpleNamespace(text=(
+                        '<form id="post_search"></form>'
+                        '<div class="module post"><div class="post-meta"><span class="post-date">'
+                        '<span>2027-01-03 01:00</span><span>更新</span></span></div>'
+                        '<a class="link-block" href="/posts/200"></a></div>'
+                        '<div class="module post"><div class="post-meta"><span class="post-date">'
+                        '<span>2026-12-20 03:11</span><span>更新</span></span></div>'
+                        '<a class="link-block" href="/posts/199"></a></div>'
+                        '<a rel="next" href="/fanclubs/100/posts?page=2">2</a>'
+                    ))
+                return SimpleNamespace(text=(
+                    '<form id="post_search"></form>'
+                    '<div class="module post"><div class="post-meta"><span class="post-date">'
+                    '<span>2026-09-20 03:11</span><span>更新</span></span></div>'
+                    '<a class="link-block" href="/posts/100"></a></div>'
+                ))
+
+        client = TimelineClient()
+        with mock.patch("fantia_sakura.sync._recent_cutoff", return_value="202610"):
+            months = _timeline_months(client, 100, lambda _context: None)
+        self.assertIn("202612", months)
+        self.assertIn("202701", months)
+        self.assertNotIn("202609", months)
+        self.assertEqual(len(client.paths), 2)
+        self.assertIn("q%5Bs%5D=newer", client.paths[0])
+
+    def test_month_sidebar_ignores_generic_plan_link(self) -> None:
+        html = (
+            '<a href="/fanclubs/1/backnumbers?month=202611&amp;plan=2">'
+            '<small>查看过往合集</small></a>'
+        )
+        self.assertEqual(parse_available_months(html, 2), {})
+
     def test_resource_row(self) -> None:
         row = _resource_row(
             100,
@@ -465,16 +567,16 @@ class SyncTests(unittest.TestCase):
              mock.patch("fantia_sakura.sync.make_client", return_value=client):
             first = run_sync(cfg, self.store, force=False)
             self.assertEqual(first["status"], "complete")
-            self.assertEqual(first["months_network"], 1)
+            self.assertEqual(first["months_network"], 2)
             first_calls = len(client.calls)
             second = run_sync(cfg, self.store, force=False)
             self.assertEqual(second["status"], "complete")
             self.assertEqual(second["months_network"], 0)
-            self.assertEqual(second["months_cached"], 1)
+            self.assertEqual(second["months_cached"], 2)
             self.assertEqual(len(client.calls), first_calls)
             # Forced refresh (manual / bind / 30-min schedule) re-checks recent months.
             third = run_sync(cfg, self.store, force=True)
-            self.assertEqual(third["months_network"], 1)
+            self.assertEqual(third["months_network"], 2)
             self.assertGreater(len(client.calls), first_calls)
         self.assertEqual(self.store.get_sync_month(2, "202611")["complete"], 1)
 

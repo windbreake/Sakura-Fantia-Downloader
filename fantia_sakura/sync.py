@@ -19,6 +19,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
@@ -54,12 +55,21 @@ def parse_available_months(html: str, plan_id: int) -> dict[str, int]:
             out[m.group(1)] = int(m.group(3))
     if out:
         return out
-    # Fallback for markup variations: links carrying both month and this plan id.
-    for m in re.finditer(
-        r'href="[^"]*month=(\d{6})&(?:amp;)?plan=(\d+)', html or ""
-    ):
-        if int(m.group(2)) == int(plan_id):
-            out.setdefault(m.group(1), -1)
+    # Markup fallback still requires a month/count label inside the link. Some
+    # pages also have a generic "view backnumbers" link whose URL carries the
+    # current month even when the selected tier has no posts for that month.
+    anchor_pat = re.compile(
+        r'<a\b[^>]*href="[^"]*month=(\d{6})&(?:amp;)?plan=(\d+)[^"]*"'
+        r'[^>]*>(.*?)</a>',
+        re.S | re.I,
+    )
+    for m in anchor_pat.finditer(html or ""):
+        if int(m.group(2)) != int(plan_id):
+            continue
+        label = re.sub(r"<[^>]+>", " ", m.group(3))
+        count = re.search(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\((\d+)\)", label)
+        if count:
+            out[m.group(1)] = int(count.group(1))
     return out
 
 
@@ -196,6 +206,100 @@ def _is_plan_joined(plan: dict[str, Any]) -> bool:
     return status == "joined" or price == 0
 
 
+class _PostTimeline(HTMLParser):
+    """Read each post card's displayed publication date and pagination links."""
+
+    def __init__(self, fanclub_id: int):
+        super().__init__()
+        self.fanclub_id = fanclub_id
+        self.post_ids: list[int] = []
+        self.dates: list[str] = []
+        self.has_next = False
+        self._date_tag = ""
+        self._date_depth = 0
+        self._date_parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            href = attrs.get("href") or ""
+            match = re.fullmatch(r"/posts/(\d+)", href)
+            if match and "link-block" in set((attrs.get("class") or "").split()) and int(match.group(1)) not in self.post_ids:
+                self.post_ids.append(int(match.group(1)))
+            if href.startswith(f"/fanclubs/{self.fanclub_id}/posts?") and "next" in (attrs.get("rel") or "").split():
+                self.has_next = True
+        classes = set((attrs.get("class") or "").split())
+        if "post-date" in classes and not self._date_depth:
+            self._date_tag = tag
+            self._date_depth = 1
+            self._date_parts = []
+        elif self._date_depth and tag == self._date_tag:
+            self._date_depth += 1
+
+    def handle_data(self, data):
+        if self._date_depth:
+            self._date_parts.append(data)
+
+    def handle_endtag(self, tag):
+        if self._date_depth and tag == self._date_tag:
+            self._date_depth -= 1
+            if self._date_depth == 0:
+                date = re.search(r"20\d{2}[-/]\d{1,2}[-/]\d{1,2}", " ".join("".join(self._date_parts).split()))
+                if date:
+                    self.dates.append(date.group(0).replace("/", "-"))
+
+
+def _timeline_months(client, fanclub_id: int, wait: Callable[[str], None]) -> set[str]:
+    """Discover recent months from explicitly newest-first, paginated posts."""
+    cutoff = _recent_cutoff()
+    months: set[str] = set()
+    for page in range(1, 201):
+        wait(f"读取订阅 {fanclub_id} 的按时间排序投稿列表")
+        response = client.html_get(
+            f"/fanclubs/{fanclub_id}/posts?q%5Bs%5D=newer&page={page}"
+        )
+        if not re.search(r'id="post_search"', response.text):
+            raise FantiaError(f"订阅 {fanclub_id} 投稿时间线结构异常")
+        parser = _PostTimeline(fanclub_id)
+        parser.feed(response.text)
+        if not parser.post_ids:
+            if not parser.has_next:
+                return months
+            raise FantiaError(f"订阅 {fanclub_id} 投稿时间线未解析到投稿链接")
+        # Fantia renders post cards and their post links in the same order.
+        # Pairing the two ordered lists avoids relying on a page's default sort.
+        if len(parser.post_ids) != len(parser.dates):
+            raise FantiaError(f"订阅 {fanclub_id} 投稿时间线日期解析不完整")
+        page_months = {date[:4] + date[5:7] for date in parser.dates}
+        months.update(month for month in page_months if month >= cutoff)
+        # The request explicitly selected Fantia's newest-first ordering. Read
+        # every card on the boundary page, then older pages are outside refresh.
+        if parser.dates and min(date[:4] + date[5:7] for date in parser.dates) < cutoff:
+            break
+        if not parser.has_next:
+            break
+    else:
+        raise FantiaError(f"订阅 {fanclub_id} 投稿时间线超过分页上限")
+    return months
+
+
+def _plans_to_scan(plans: list[dict[str, Any]], scan_unjoined: bool = False) -> list[dict[str, Any]]:
+    """Select joined tiers and lower-tier candidates; API visibility is final.
+
+    A higher joined tier can include lower tiers, but tier prices alone cannot
+    grant access. Lower tiers are candidates only: their API responses are
+    filtered by visible_status/join_status before anything enters the library.
+    Unjoined tiers above the highest joined tier remain unscanned.
+    """
+    if scan_unjoined:
+        return list(plans)
+    joined = [p for p in plans if p.get("is_joined")]
+    if not joined:
+        return []
+    highest_joined_price = max(int(p.get("price") or 0) for p in joined)
+    return [p for p in plans if p.get("is_joined") or int(p.get("price") or 0) < highest_joined_price]
+
+
 def _rows_from_page(fanclub_id: int, data: dict[str, Any], month: str) -> list[dict[str, Any]]:
     backnumber = data.get("backnumber") if isinstance(data, dict) else None
     if not isinstance(backnumber, dict):
@@ -327,14 +431,15 @@ def run_sync(
                 store.update_artist_sync(fc_id, "syncing")
                 emit(current_artist=name, message=f"{name}：读取会员档次")
 
-                unjoined = [p for p in plans if not p.get("is_joined")]
-                if unjoined and not cfg.scan_unjoined_plans:
-                    unjoined_ids = [int(p["id"]) for p in unjoined]
-                    deleted = store.delete_resources_for_plans(fc_id, unjoined_ids)
-                    names = "、".join(str(p.get("name") or p.get("id")) for p in unjoined)
-                    note = f"；清理之前缓存的 {deleted} 条未加入方案资源" if deleted else ""
-                    log(f"{name}：跳过 {len(unjoined)} 个未加入方案（{names}）{note}", "info")
-                plans_to_scan = plans if cfg.scan_unjoined_plans else [p for p in plans if p.get("is_joined")]
+                # Direct subscriptions don't enumerate all tier contents. Scan
+                # joined tiers plus lower-tier candidates, then trust Fantia's
+                # visible/locked fields before storing each returned resource.
+                plans_to_scan = _plans_to_scan(plans, cfg.scan_unjoined_plans)
+                # Discover rolling months from actual post dates in explicitly
+                # newest-first timeline, not just backnumber sidebar entries.
+                timeline_months = _timeline_months(
+                    client, fc_id, lambda context: wait_for_downloads(f"{name} · {context}"),
+                ) if plans_to_scan else set()
                 joined_desc = "、".join(
                     f"{p.get('name') or p.get('id')}{'（未加入）' if not p.get('is_joined') else ''}"
                     for p in plans_to_scan
@@ -355,7 +460,7 @@ def run_sync(
                         if token_m:
                             client._csrf[int(fc_id)] = token_m.group(1)
                         available = parse_available_months(r.text, plan_id)
-                        months = sorted(available.keys(), reverse=True)
+                        months = sorted(set(available) | timeline_months, reverse=True)
                         if not months:
                             log(f"{name} · {plan_name}：没有可扫描的月份", "info")
                             continue
@@ -432,6 +537,14 @@ def run_sync(
                                     )
                                     data = client.api_get_csrf(api_url, fanclub_id=fc_id)
                                     if not isinstance(data, dict) or not isinstance(data.get("backnumber"), dict):
+                                        if page == 1:
+                                            store.mark_sync_month(
+                                                plan_id, month, fc_id, 1, 0,
+                                                complete=True, source="network",
+                                            )
+                                            plan_net += 1
+                                            state["months_network"] += 1
+                                            log(f"{name} · {plan_name} · {month}：时间线有投稿，但该档次无可见合集内容", "info")
                                         break
                                     cache_path = cfg.raw_dir / f"backnumbers_{plan_id}_{month}_p{page}.json"
                                     _atomic_json(cache_path, data)

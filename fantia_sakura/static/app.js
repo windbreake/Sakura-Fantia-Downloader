@@ -423,7 +423,7 @@ async function refreshMeta() {
   }
   const planOpts = (data.plans || []).map((p) => ({
     value: String(p.plan_id),
-    label: `${p.name || "未命名档次"}（¥${p.price}）`,
+    label: `${p.name || "未命名档次"}（¥${p.price}） · ${p.is_joined === true ? "直接订阅" : p.is_joined === false ? "未直接订阅" : "订阅状态未知"}${p.count ? " · 已收录可访问资源" : " · 暂未收录资源（不代表无权限）"}`,
     count: p.count,
   }));
   const kindOpts = (data.kinds || []).map((k) => ({ value: k.value, label: k.label, count: k.count }));
@@ -995,6 +995,19 @@ async function loadSyncStatus() {
   }
 }
 
+let lastLibrarySync = null;
+
+async function refreshSyncedLibrary(s) {
+  const revision = s.finished_at || s.started_at || "";
+  if (!revision || revision === lastLibrarySync) return;
+  state.filteredIds = null;
+  state.filteredKey = "";
+  await loadArtists();
+  await refreshMeta();
+  await loadResources();
+  lastLibrarySync = revision;
+}
+
 function pollSync() {
   if (state.syncPollTimer) return;
   const tick = async () => {
@@ -1004,6 +1017,7 @@ function pollSync() {
       s = await api("/api/sync/status");
     } catch (e) {
       $("syncStatus").textContent = `同步状态读取失败：${e.message}`;
+      state.syncPollTimer = setTimeout(tick, 10000);
       return;
     }
     renderSync(s);
@@ -1011,11 +1025,15 @@ function pollSync() {
       state.syncPollTimer = setTimeout(tick, 1200);
       return;
     }
-    await loadArtists();
-    await refreshMeta();
-    await loadResources();
-    if (s.status === "complete") toast(s.message || "订阅同步完成", "success");
-    else if (s.status === "error") toast(`同步失败：${s.message || ""}`, "error");
+    try {
+      if (s.status === "complete" || s.status === "error") await refreshSyncedLibrary(s);
+    } catch (e) {
+      console.warn("同步后刷新资源失败，将自动重试", e);
+    } finally {
+      // Keep watching even while idle: server startup/scheduled syncs can begin
+      // without this tab calling startSync(), including after a server restart.
+      state.syncPollTimer = setTimeout(tick, 10000);
+    }
   };
   state.syncPollTimer = setTimeout(tick, 700);
 }
@@ -1849,6 +1867,7 @@ async function init() {
     await loadSyncStatus();
     await refreshMeta();
     await loadResources();
+    pollSync();
     await loadLatestJob();
     await loadLogs(true);
     startLogPolling();
